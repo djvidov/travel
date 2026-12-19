@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<title>Model 3D în VR</title>
+<meta name="claude:search" content="Vizualizator WebXR pentru un model 3D GLB: îl vezi în browser și în căști VR. Te plimbi cu controllerele Meta Quest sau urci și cobori ca o dronă, până la 30 m. Seamănă cu un tur virtual de arhitectură.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#bfe3ee,#0d1c24);--ink:light-dark(#13242e,#e8f1f4);--panel:light-dark(#fbfbf2,#13242e);--acc:#d6127e}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 "Overpass",system-ui,sans-serif;overflow:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;800&display=swap">
+</head>
+<body>
+<style>
+#view{position:fixed;inset:0}
+#legend{position:fixed;left:16px;top:16px;max-width:340px;background:var(--panel);padding:16px 18px;border-radius:10px;box-shadow:0 2px 12px #0003}
+#legend h1{margin:0 0 6px;font-weight:800;font-size:clamp(22px,4vw,32px);line-height:1.05}
+#legend p{margin:6px 0;font-size:14px}
+#status{font-weight:800;color:var(--acc)}
+#legend ul{margin:6px 0 0;padding-left:18px;font-size:14px}
+@media(max-width:600px){#legend{right:16px;max-width:none;padding:12px 14px}#legend ul{display:none}}
+</style>
+<div id="view"></div>
+<div id="legend">
+  <h1>Model 3D în VR</h1>
+  <p id="status">Se încarcă modelul…</p>
+  <ul>
+    <li>În căști: apasă <b>ENTER VR</b> jos. Începi pe sol, în colțul de sud-vest, privind spre colțul opus.</li>
+    <li>Stick stânga: mers / zbor. Stick dreapta: rotire 30°.</li>
+    <li><b>A</b> (dreapta): cobori 1,5 m pe apăsare, până ajungi cu picioarele pe sol.</li>
+    <li><b>X</b> (stânga): urci 1,5 m pe apăsare, până la maximum 30 m.</li>
+    <li>Pe calculator: trage cu mouse-ul ca să rotești, rotița pentru zoom.</li>
+  </ul>
+</div>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+{
+// Numele fisierului GLB, pus in acelasi folder cu pagina
+const MODEL = 'model.glb';
+const START_CORNER = 'SV';    // coltul de start: 'SV', 'SE', 'NV' sau 'NE'; privesti spre coltul opus
+const CORNER_INSET = 1;       // metri spre interior fata de marginea modelului
+const STEP = 1.5;             // metri urcati / coborati la o apasare de A / X
+const MAX_ALT = 30;           // altitudine maxima, in metri deasupra solului
+const WALK_SPEED = 1.6;       // m/s la sol
+const FLY_SPEED = 4;          // m/s in modul drona
+
+const status = document.getElementById('status');
+const view = document.getElementById('view');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+view.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd3ea);
+scene.add(new THREE.HemisphereLight(0xdff3ff, 0x6b7f4a, 1.6));
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
+sun.position.set(-20, 30, 25);
+scene.add(sun);
+
+// rig = "corpul" care se misca; camera = capul
+const rig = new THREE.Group();
+scene.add(rig);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 500);
+rig.add(camera);
+
+const orbit = new OrbitControls(camera, renderer.domElement);
+camera.position.set(15, 15, 25);
+orbit.update();
+
+document.body.appendChild(VRButton.createButton(renderer));
+if (!navigator.xr) status.textContent = 'Browserul nu are WebXR: merge doar previzualizarea 3D.';
+
+let model = null, center = new THREE.Vector3(), groundRef = 0, drone = false;
+const box = new THREE.Box3();
+const ray = new THREE.Raycaster();
+const nm = new THREE.Matrix3(), n = new THREE.Vector3();
+
+// solul sub (x, z): cea mai inalta suprafata orientata in sus, aflata la cel mult 2 m peste
+// cea mai joasa suprafata gasita - astfel aterizezi pe pardoseala, nu pe acoperis sau in coroana unui copac
+function groundAt(x, z) {
+  if (!model) return 0;
+  ray.set(new THREE.Vector3(x, center.y + 1000, z), new THREE.Vector3(0, -1, 0));
+  const ys = [];
+  for (const h of ray.intersectObject(model, true)) {
+    if (!h.face) continue;
+    nm.getNormalMatrix(h.object.matrixWorld);
+    n.copy(h.face.normal).applyMatrix3(nm).normalize();
+    if (n.y > 0.7) ys.push(h.point.y);
+  }
+  if (!ys.length) return groundRef;
+  const low = Math.min(...ys);
+  return Math.max(...ys.filter((y) => y <= low + 2));
+}
+function headPos() { const h = new THREE.Vector3(); camera.getWorldPosition(h); return h; }
+function showAlt() {
+  const h = headPos();
+  const alt = rig.position.y - groundAt(h.x, h.z);
+  status.textContent = drone ? 'Altitudine: ' + alt.toFixed(1) + ' m (A coboară, X urcă)' : 'La sol (X urcă)';
+}
+function startView() {
+  // pornesti cu picioarele pe sol, intr-un colt al modelului, cu fata spre coltul opus (diagonala)
+  // in three.js: +x = est, -z = nord
+  const xs = { V: box.min.x + CORNER_INSET, E: box.max.x - CORNER_INSET };
+  const zs = { S: box.max.z - CORNER_INSET, N: box.min.z + CORNER_INSET };
+  const ns = START_CORNER[0], ew = START_CORNER[1];
+  const sx = xs[ew], sz = zs[ns];
+  const tx = xs[ew === 'V' ? 'E' : 'V'], tz = zs[ns === 'S' ? 'N' : 'S'];
+  rig.rotation.set(0, Math.atan2(-(tx - sx), -(tz - sz)), 0);
+  rig.updateMatrixWorld(true);
+  const h = headPos();
+  rig.position.x += sx - h.x; rig.position.z += sz - h.z;
+  rig.position.y = groundAt(sx, sz);
+  drone = false;
+  showAlt();
+}
+function down() {   // A
+  const h = headPos(), g = groundAt(h.x, h.z);
+  const y = rig.position.y - STEP;
+  if (y <= g + 0.01) { rig.position.y = g; drone = false; } else rig.position.y = y;
+  showAlt();
+}
+function up() {     // X
+  rig.position.y = Math.min(rig.position.y + STEP, groundRef + MAX_ALT);
+  drone = true;
+  showAlt();
+}
+
+new GLTFLoader().load(MODEL, (g) => {
+  g.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const m = o.material;
+    // sticla si apa: transparenta simpla (transmission e prea greu pentru Quest 2)
+    if (m && (m.transmission > 0 || /glass|water/i.test(m.name))) {
+      const c = m.color ? m.color.clone() : new THREE.Color(0xddeeff);
+      o.material = new THREE.MeshStandardMaterial({ color: c, transparent: true, opacity: /water/i.test(m.name) ? 0.7 : 0.25, roughness: 0.05, depthWrite: false });
+    }
+  });
+  model = g.scene;
+  scene.add(model);
+  model.updateMatrixWorld(true);
+  box.setFromObject(model);
+  box.getCenter(center);
+  groundRef = groundAt(center.x, center.z);
+  const size = box.getSize(new THREE.Vector3()).length();
+  orbit.target.copy(center);
+  camera.position.copy(center).add(new THREE.Vector3(0.4, 0.5, 0.75).multiplyScalar(size));
+  orbit.update();
+  status.textContent = navigator.xr ? 'Gata. Apasă ENTER VR (în căști).' : status.textContent;
+}, (e) => {
+  if (e.total) status.textContent = 'Se încarcă modelul… ' + Math.round(100 * e.loaded / e.total) + '%';
+  else status.textContent = 'Se încarcă modelul… ' + (e.loaded / 1048576).toFixed(1) + ' MB';
+}, (err) => { status.textContent = 'Nu s-a putut încărca ' + MODEL + '.'; console.error(err); });
+
+renderer.xr.addEventListener('sessionstart', () => {
+  orbit.enabled = false;
+  camera.position.set(0, 0, 0); camera.rotation.set(0, 0, 0);
+  rig.rotation.set(0, 0, 0);
+  startView();
+});
+renderer.xr.addEventListener('sessionend', () => {
+  rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0);
+  orbit.enabled = true;
+  camera.position.copy(center).add(new THREE.Vector3(15, 15, 25)); orbit.update();
+});
+
+// locomotie cu stick-urile
+const clock = new THREE.Clock();
+let snapReady = true, aReady = true, xReady = true;
+const fwd = new THREE.Vector3(), right = new THREE.Vector3(), q = new THREE.Quaternion();
+function locomotion(dt) {
+  const session = renderer.xr.getSession();
+  if (!session) return;
+  let mx = 0, mz = 0, turn = 0, btnA = false, btnX = false;
+  for (const src of session.inputSources) {
+    const gp = src.gamepad;
+    if (!gp) continue;
+    const ax = gp.axes.length >= 4 ? gp.axes[2] : gp.axes[0] || 0;
+    const ay = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1] || 0;
+    const b4 = gp.buttons[4] && gp.buttons[4].pressed;   // A pe dreapta, X pe stanga
+    if (src.handedness === 'left') { mx = ax; mz = ay; if (b4) btnX = true; }
+    if (src.handedness === 'right') { turn = ax; if (b4) btnA = true; }
+  }
+  if (btnA && aReady) { down(); aReady = false; }
+  if (!btnA) aReady = true;
+  if (btnX && xReady) { up(); xReady = false; }
+  if (!btnX) xReady = true;
+  if (Math.abs(turn) > 0.7 && snapReady) {
+    // rotire in jurul capului, nu al originii rig-ului
+    const head = new THREE.Vector3(); camera.getWorldPosition(head);
+    const a = -Math.sign(turn) * Math.PI / 6;
+    rig.position.sub(head).applyAxisAngle(new THREE.Vector3(0, 1, 0), a).add(head);
+    rig.rotation.y += a; snapReady = false;
+  }
+  if (Math.abs(turn) < 0.3) snapReady = true;
+  if (Math.hypot(mx, mz) > 0.15) {
+    camera.getWorldQuaternion(q);
+    fwd.set(0, 0, -1).applyQuaternion(q); fwd.y = 0; fwd.normalize();
+    right.set(1, 0, 0).applyQuaternion(q); right.y = 0; right.normalize();
+    const speed = (drone ? FLY_SPEED : WALK_SPEED) * dt;
+    rig.position.addScaledVector(fwd, -mz * speed).addScaledVector(right, mx * speed);
+    const h = headPos(), g = groundAt(h.x, h.z);
+    if (!drone) rig.position.y = g;                              // la sol: urmaresti terenul
+    else { rig.position.y = Math.max(rig.position.y, g); showAlt(); }   // in aer: nu intri sub teren
+  }
+}
+
+renderer.setAnimationLoop(() => {
+  locomotion(Math.min(clock.getDelta(), 0.1));
+  renderer.render(scene, camera);
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+}
+</script>
+</body>
+</html>
