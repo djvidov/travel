@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<title>Casa mediteraneană VR</title>
+<meta name="claude:search" content="Modelul 3D al unei case mediteraneene pe parter, cu terasă, piscină, carport și panouri solare, vizibil în browser și în căști VR prin WebXR. Te plimbi prin casă cu controllerele Meta Quest sau o rotești cu mouse-ul pe calculator. Seamănă cu un tur virtual de arhitectură.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#bfe3ee,#0d1c24);--ink:light-dark(#13242e,#e8f1f4);--panel:light-dark(#fbfbf2,#13242e);--acc:#d6127e}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 "Overpass",system-ui,sans-serif;overflow:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;800&display=swap">
+</head>
+<body>
+<style>
+#view{position:fixed;inset:0}
+#legend{position:fixed;left:16px;top:16px;max-width:340px;background:var(--panel);padding:16px 18px;border-radius:10px;box-shadow:0 2px 12px #0003}
+#legend h1{margin:0 0 6px;font-weight:800;font-size:clamp(22px,4vw,32px);line-height:1.05}
+#legend p{margin:6px 0;font-size:14px}
+#status{font-weight:800;color:var(--acc)}
+#legend ul{margin:6px 0 0;padding-left:18px;font-size:14px}
+@media(max-width:600px){#legend{right:16px;max-width:none;padding:12px 14px}#legend ul{display:none}}
+</style>
+<div id="view"></div>
+<div id="legend">
+  <h1>Casa mediteraneană</h1>
+  <p id="status">Se încarcă modelul…</p>
+  <ul>
+    <li>În căști: apasă <b>ENTER VR</b> jos.</li>
+    <li>Stick stânga: mers. Stick dreapta: rotire 30°.</li>
+    <li>Butonul A sau X: teleport la următorul punct (terasă, living, dormitor, piscină).</li>
+    <li>Pe calculator: trage cu mouse-ul ca să rotești, rotița pentru zoom.</li>
+  </ul>
+</div>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+{
+const status = document.getElementById('status');
+const view = document.getElementById('view');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+view.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd3ea);
+scene.add(new THREE.HemisphereLight(0xdff3ff, 0x6b7f4a, 1.6));
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
+sun.position.set(-20, 30, 25);
+scene.add(sun);
+
+// rig = "corpul" care se misca; camera = capul
+const rig = new THREE.Group();
+scene.add(rig);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 200);
+rig.add(camera);
+
+// puncte de teleport (coordonate three.js: x = est, -z = nord, y = sus)
+const spots = [
+  { name: 'aleea spre terasă', p: [2.6, -0.15, 4.0], yaw: 0 },
+  { name: 'sufragerie', p: [2.6, 0, -2.2], yaw: Math.PI },
+  { name: 'dormitor 1', p: [7.4, 0, -1.5], yaw: Math.PI },
+  { name: 'terasă', p: [2.6, -0.05, 1.5], yaw: Math.PI },
+  { name: 'lângă piscină', p: [5.0, -0.15, 10.2], yaw: 0 },
+  { name: 'intrare (nord)', p: [5.0, -0.15, -12.0], yaw: Math.PI }
+];
+let spot = 0;
+function goTo(i) {
+  spot = (i + spots.length) % spots.length;
+  const s = spots[spot];
+  rig.position.set(s.p[0], s.p[1], s.p[2]);
+  rig.rotation.set(0, s.yaw, 0);
+  status.textContent = 'Ești la: ' + s.name;
+}
+
+// previzualizare pe calculator
+camera.position.set(14, 18, 26);
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.target.set(4, 0, 0);
+orbit.update();
+
+document.body.appendChild(VRButton.createButton(renderer));
+if (!navigator.xr) status.textContent = 'Browserul nu are WebXR: merge doar previzualizarea 3D.';
+
+import('./casa_glb.js').then((mod) => {
+  const bin = Uint8Array.from(atob(mod.default), (c) => c.charCodeAt(0)).buffer;
+  new GLTFLoader().parse(bin, '', (g) => {
+  g.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const m = o.material;
+    // sticla si apa: transparenta simpla (transmission e prea greu pentru Quest 2)
+    if (m && (m.transmission > 0 || /glass|water/i.test(m.name))) {
+      const c = m.color ? m.color.clone() : new THREE.Color(0xddeeff);
+      o.material = new THREE.MeshStandardMaterial({ color: c, transparent: true, opacity: /water/i.test(m.name) ? 0.7 : 0.25, roughness: 0.05, depthWrite: false });
+    }
+  });
+  scene.add(g.scene);
+  status.textContent = navigator.xr ? 'Gata. Apasă ENTER VR (în căști).' : status.textContent;
+}, (err) => { status.textContent = 'Nu s-a putut încărca modelul.'; console.error(err); });
+}).catch((err) => { status.textContent = 'Nu s-a putut încărca modelul.'; console.error(err); });
+
+renderer.xr.addEventListener('sessionstart', () => {
+  orbit.enabled = false;
+  camera.position.set(0, 0, 0); camera.rotation.set(0, 0, 0);
+  goTo(0);
+});
+renderer.xr.addEventListener('sessionend', () => {
+  rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0);
+  camera.position.set(14, 18, 26); orbit.enabled = true; orbit.update();
+});
+
+// locomotie cu stick-urile
+const clock = new THREE.Clock();
+let snapReady = true, btnReady = true;
+const fwd = new THREE.Vector3(), right = new THREE.Vector3(), q = new THREE.Quaternion();
+function locomotion(dt) {
+  const session = renderer.xr.getSession();
+  if (!session) return;
+  let mx = 0, mz = 0, turn = 0, jump = false;
+  for (const src of session.inputSources) {
+    const gp = src.gamepad;
+    if (!gp) continue;
+    const ax = gp.axes.length >= 4 ? gp.axes[2] : gp.axes[0] || 0;
+    const ay = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1] || 0;
+    if (src.handedness === 'left') { mx = ax; mz = ay; }
+    if (src.handedness === 'right') turn = ax;
+    if (gp.buttons[4] && gp.buttons[4].pressed) jump = true;   // A / X
+  }
+  if (jump && btnReady) { goTo(spot + 1); btnReady = false; }
+  if (!jump) btnReady = true;
+  if (Math.abs(turn) > 0.7 && snapReady) {
+    // rotire in jurul capului, nu al originii rig-ului
+    const head = new THREE.Vector3(); camera.getWorldPosition(head);
+    const a = -Math.sign(turn) * Math.PI / 6;
+    rig.position.sub(head).applyAxisAngle(new THREE.Vector3(0, 1, 0), a).add(head);
+    rig.rotation.y += a; snapReady = false;
+  }
+  if (Math.abs(turn) < 0.3) snapReady = true;
+  if (Math.hypot(mx, mz) > 0.15) {
+    camera.getWorldQuaternion(q);
+    fwd.set(0, 0, -1).applyQuaternion(q); fwd.y = 0; fwd.normalize();
+    right.set(1, 0, 0).applyQuaternion(q); right.y = 0; right.normalize();
+    const speed = 1.6 * dt;
+    rig.position.addScaledVector(fwd, -mz * speed).addScaledVector(right, mx * speed);
+  }
+}
+
+renderer.setAnimationLoop(() => {
+  locomotion(Math.min(clock.getDelta(), 0.1));
+  renderer.render(scene, camera);
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+}
+</script>
+</body>
+</html>
