@@ -61,6 +61,7 @@ const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio,2));
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local');
+renderer.xr.setFramebufferScaleFactor(1.5); // sharper image in the headset; the scene is just one sphere
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(75, 1, 0.1, 100);
 const rig = new THREE.Group(); rig.add(camera); scene.add(rig);
@@ -107,10 +108,12 @@ function label(text){
 }
 const ringGeo = new THREE.RingGeometry(0.22, 0.32, 48);
 const dotGeo = new THREE.CircleGeometry(0.14, 32);
-let hotspots = [];
+const hitGeo = new THREE.CircleGeometry(0.7, 24);
+const hitMat = new THREE.MeshBasicMaterial({transparent:true, opacity:0, depthWrite:false, side:THREE.DoubleSide});
+let hotspots = [], hitMeshes = [];
 const hsGroup = new THREE.Group(); scene.add(hsGroup);
 function buildHotspots(p){
-  hsGroup.clear(); hotspots = [];
+  hsGroup.clear(); hotspots = []; hitMeshes = [];
   for (const id of p.links){
     const q = byId[id];
     const dir = new THREE.Vector3(q.x - p.x, 0, q.y - p.y).normalize();
@@ -121,8 +124,10 @@ function buildHotspots(p){
     const dot = new THREE.Mesh(dotGeo, new THREE.MeshBasicMaterial({color:0x2a7eb5, transparent:true, opacity:.95, depthTest:false, side:THREE.DoubleSide}));
     dot.rotation.x = -Math.PI/2; dot.renderOrder = 4;
     const lab = label(q.name); lab.position.set(0, 0.45, 0);
-    g.add(ring, dot, lab); g.userData.target = id;
-    hsGroup.add(g); hotspots.push(g);
+    // invisible, larger target for the controller ray (sprites are left out of raycasting)
+    const hit = new THREE.Mesh(hitGeo, hitMat); hit.rotation.x = -Math.PI/2; hit.userData.target = id;
+    g.add(ring, dot, lab, hit); g.userData.target = id; g.userData.ring = ring;
+    hsGroup.add(g); hotspots.push(g); hitMeshes.push(hit);
   }
 }
 
@@ -177,9 +182,9 @@ addEventListener('keydown', e => {
 });
 const ray = new THREE.Raycaster();
 function hitTarget(){
-  const hits = ray.intersectObjects(hotspots, true);
-  for (const h of hits){ let o = h.object; while (o && !o.userData.target) o = o.parent; if (o) return o.userData.target; }
-  return null;
+  // only the flat hit discs: raycasting sprites throws when no camera is set (the VR case)
+  const hits = ray.intersectObjects(hitMeshes, false);
+  return hits.length ? hits[0].object.userData.target : null;
 }
 function pick(x, y){
   const r = canvas.getBoundingClientRect();
@@ -189,18 +194,44 @@ function pick(x, y){
 
 // VR controllers
 const tmpM = new THREE.Matrix4();
+const controllers = [];
+function aimFrom(c){
+  tmpM.identity().extractRotation(c.matrixWorld);
+  ray.ray.origin.setFromMatrixPosition(c.matrixWorld);
+  ray.ray.direction.set(0,0,-1).applyMatrix4(tmpM);
+}
 for (const i of [0,1]){
   const c = renderer.xr.getController(i);
-  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0,0,-6)]), new THREE.LineBasicMaterial({color:0x7cc4f0}));
-  c.add(line); rig.add(c);
-  c.addEventListener('select', () => {
-    tmpM.identity().extractRotation(c.matrixWorld);
-    ray.ray.origin.setFromMatrixPosition(c.matrixWorld);
-    ray.ray.direction.set(0,0,-1).applyMatrix4(tmpM);
-    const t = hitTarget(); if (t) go(t);
-  });
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0,0,-8)]), new THREE.LineBasicMaterial({color:0x7cc4f0}));
+  c.add(line); rig.add(c); controllers.push(c);
+  c.addEventListener('select', () => { aimFrom(c); const t = hitTarget(); if (t) go(t); });
 }
 document.getElementById('vrslot').appendChild(VRButton.createButton(renderer));
+
+// In VR: start facing the same way as on screen; snap-turn 30° with either thumbstick
+renderer.xr.addEventListener('sessionstart', () => {
+  const th = THREE.MathUtils.degToRad(lon);
+  rig.rotation.set(0, Math.atan2(-Math.cos(th), -Math.sin(th)), 0);
+});
+let turnReady = true;
+function snapTurn(){
+  const s = renderer.xr.getSession(); if (!s) return;
+  let ax = 0;
+  for (const src of s.inputSources){
+    const a = src.gamepad?.axes; if (!a) continue;
+    const x = a.length > 2 ? a[2] : a[0];
+    if (Math.abs(x) > Math.abs(ax)) ax = x;
+  }
+  if (turnReady && Math.abs(ax) > 0.7){ rig.rotation.y -= Math.sign(ax) * Math.PI/6; turnReady = false; }
+  else if (Math.abs(ax) < 0.3) turnReady = true;
+}
+function hover(){
+  for (const h of hotspots) h.userData.ring.scale.setScalar(1);
+  for (const c of controllers){
+    aimFrom(c); const t = hitTarget();
+    if (t) for (const h of hotspots) if (h.userData.target === t) h.userData.ring.scale.setScalar(1.35);
+  }
+}
 
 function resize(){ renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); }
 addEventListener('resize', resize); resize();
@@ -216,8 +247,7 @@ renderer.setAnimationLoop(now => {
     // lon = TM yaw the viewer faces; convert to three direction (x = cos, z = sin)
     const phi = THREE.MathUtils.degToRad(lat), th = THREE.MathUtils.degToRad(lon);
     camera.lookAt(Math.cos(phi)*Math.cos(th), Math.sin(phi), Math.cos(phi)*Math.sin(th));
-  }
-  for (const h of hotspots) h.children[2].quaternion.copy(camera.quaternion);
+  } else { snapTurn(); hover(); }
   renderer.render(scene, camera);
 });
 }
