@@ -36,6 +36,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1
   <div class="row" id="clips" role="group" aria-label="Alege animația"></div>
   <ul>
     <li>În căști: apasă <b>ENTER VR</b> jos. Țintești panoul din fața ta și apeși <b>trăgaciul</b>.</li>
+    <li>Panoul te încurcă? Țintește-l, ține apăsat <b>grip</b> (degetul mijlociu) și mută-l.</li>
     <li><b>B</b> (dreapta): dragonul următor. <b>Y</b> (stânga): animația următoare.</li>
     <li>Stick stânga: mers / zbor. Stick dreapta: rotire 30°.</li>
     <li><b>A</b> coboară 1,5 m, <b>X</b> urcă 1,5 m.</li>
@@ -224,7 +225,7 @@ const PW = 1024, PH = 420;
 const pc = document.createElement('canvas'); pc.width = PW; pc.height = PH;
 const px = pc.getContext('2d'), pTex = new THREE.CanvasTexture(pc); pTex.colorSpace = THREE.SRGBColorSpace;
 const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.0, PH / PW), new THREE.MeshBasicMaterial({ map: pTex, fog: false }));
-panel.position.set(0, 0.95, -0.9); panel.rotation.x = -0.6; panel.visible = false; rig.add(panel);
+panel.position.set(-0.75, 0.95, -0.75); panel.rotation.set(-0.5, 0.75, 0, 'YXZ'); panel.visible = false; rig.add(panel);   // stanga jos, sa nu acopere dragonul
 let zones = [], hover = -1;
 function drawPanel() {
   zones = [];
@@ -234,6 +235,7 @@ function drawPanel() {
   px.fillStyle = '#13242e'; px.fillRect(0, 0, PW, PH);
   px.textBaseline = 'middle'; px.textAlign = 'left'; px.fillStyle = '#e8f1f4'; px.font = '800 34px Overpass, sans-serif';
   px.fillText('Dragon', 26, 40); px.fillText(cl.length ? 'Animație' : 'Fără animație', 26, 238);
+  px.textAlign = 'right'; px.font = '400 28px Overpass, sans-serif'; px.fillText('Ține grip ca să muți panoul', PW - 26, 40);
   px.textAlign = 'center'; px.font = '800 40px Overpass, sans-serif';
   zones.forEach((z, i) => {
     px.fillStyle = z.on ? '#d6127e' : i === hover ? '#33505f' : '#1f3743'; px.fillRect(z.x, z.y, z.w, z.h);
@@ -254,15 +256,20 @@ function aim(ctrl) {
   pRay.ray.origin.setFromMatrixPosition(ctrl.matrixWorld);
   pRay.ray.direction.set(0, 0, -1).applyMatrix4(pM);
   const hit = pRay.intersectObject(panel)[0];
-  if (!hit) return { i: -1, d: 3 };
+  if (!hit) return { i: -1, d: 3, on: false };
   const x = hit.uv.x * PW, y = (1 - hit.uv.y) * PH;
-  return { i: zones.findIndex((z) => x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h), d: hit.distance };
+  return { i: zones.findIndex((z) => x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h), d: hit.distance, on: true };
 }
 const ctrls = [0, 1].map((k) => {
   const c = renderer.xr.getController(k);
   const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: 0xd6127e, fog: false }));
   c.add(line); c.userData.line = line; c.visible = false;
   c.addEventListener('select', () => { const a = aim(c); if (a.i >= 0) zones[a.i].go(); });
+  // grip: prinzi panoul cat tii apasat, il lasi unde vrei
+  const drop = () => { if (panel.parent === c) rig.attach(panel); };
+  c.addEventListener('squeezestart', () => { if (aim(c).on) c.attach(panel); });
+  c.addEventListener('squeezeend', drop);
+  c.addEventListener('disconnected', drop);
   rig.add(c); return c;
 });
 function updatePanel() {
