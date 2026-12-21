@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<title>Dragon în VR</title>
+<meta name="claude:search" content="Vizualizator WebXR cu un dragon 3D în patru versiuni GLB: static, idle, mers și foc. Se vede în browser și în căști VR, cu butoane de schimbat dragonul și animația.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#bfe3ee,#0d1c24);--ink:light-dark(#13242e,#e8f1f4);--panel:light-dark(#fbfbf2,#13242e);--acc:#d6127e}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 "Overpass",system-ui,sans-serif;overflow:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;800&display=swap">
+</head>
+<body>
+<style>
+#view{position:fixed;inset:0}
+#legend{position:fixed;left:16px;top:16px;max-width:340px;background:var(--panel);padding:16px 18px;border-radius:10px;box-shadow:0 2px 12px #0003}
+#legend h1{margin:0 0 6px;font-weight:800;font-size:clamp(22px,4vw,32px);line-height:1.05}
+#legend p{margin:6px 0;font-size:14px}
+#status{font-weight:800;color:var(--acc)}
+#legend ul{margin:10px 0 0;padding-left:18px;font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.row button{font:inherit;font-size:14px;font-weight:800;padding:8px 12px;min-height:40px;border:2px solid var(--acc);border-radius:8px;background:transparent;color:var(--ink);cursor:pointer}
+.row button[aria-pressed=true]{background:var(--acc);color:#fff}
+.row button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+@media(max-width:600px){#legend{right:16px;max-width:none;padding:12px 14px}#legend ul{display:none}}
+</style>
+<div id="view"></div>
+<div id="legend">
+  <h1>Dragon în VR</h1>
+  <p id="status" role="status">Se încarcă dragonul…</p>
+  <div class="row" id="versions" role="group" aria-label="Alege dragonul"></div>
+  <div class="row" id="clips" role="group" aria-label="Alege animația"></div>
+  <ul>
+    <li>În căști: apasă <b>ENTER VR</b> jos. Țintești panoul din fața ta și apeși <b>trăgaciul</b>.</li>
+    <li><b>B</b> (dreapta): dragonul următor. <b>Y</b> (stânga): animația următoare.</li>
+    <li>Stick stânga: mers / zbor. Stick dreapta: rotire 30°.</li>
+    <li><b>A</b> coboară 1,5 m, <b>X</b> urcă 1,5 m.</li>
+    <li>Pe calculator: trage cu mouse-ul ca să rotești, rotița pentru zoom.</li>
+  </ul>
+</div>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+{
+// Fisierele GLB, puse in acelasi folder cu pagina
+const DRAGONS = [
+  { label: 'V1 Static', file: 'dragon_v1_static.glb', clip: null },
+  { label: 'V2 Idle',   file: 'dragon_v2_idle.glb',   clip: 'Idle' },
+  { label: 'V3 Mers',   file: 'dragon_v3_walk.glb',   clip: 'Walk' },
+  { label: 'V4 Foc',    file: 'dragon_v4_fire.glb',   clip: 'Fire' },
+];
+const CLIP_LABEL = { Idle: 'Stă', Walk: 'Merge', Fire: 'Suflă foc' };
+const SCALE = 1;              // 1 = marime reala (8 m inaltime); 0.2 = cat o camera
+const START_DIST = 15;        // de la ce distanta (m) il vezi cand intri in VR
+const DRAGON_SPEED = 0.77;    // m/s, potrivit cu pasii din animatia Walk
+const WALK_RADIUS = 7;        // raza cercului pe care merge
+const STEP = 1.5;             // metri urcati / coborati la o apasare de A / X
+const MAX_ALT = 30;           // altitudine maxima, in metri deasupra solului
+const WALK_SPEED = 1.6;       // m/s la sol
+const FLY_SPEED = 4;          // m/s in modul drona
+
+const status = document.getElementById('status');
+const view = document.getElementById('view');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+view.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd3ea);
+scene.add(new THREE.HemisphereLight(0xdff3ff, 0x6b7f4a, 1.6));
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
+sun.position.set(-20, 30, 25);
+scene.add(sun);
+
+// rig = "corpul" care se misca; camera = capul
+const rig = new THREE.Group();
+scene.add(rig);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 500);
+rig.add(camera);
+
+const orbit = new OrbitControls(camera, renderer.domElement);
+const center = new THREE.Vector3(0, 3.8 * SCALE, 0);
+function desktopView() {
+  const k = SCALE * Math.max(1, 1.25 / camera.aspect);
+  orbit.target.copy(center);
+  camera.position.set(9 * k, 3.8 * SCALE + 2.5 * k, 15 * k);
+  orbit.update();
+}
+desktopView();
+
+document.body.appendChild(VRButton.createButton(renderer));
+if (!navigator.xr) status.textContent = 'Browserul nu are WebXR: merge doar previzualizarea 3D.';
+
+// sol plat, cu o umbra simpla sub dragon
+const ground = new THREE.Mesh(new THREE.CircleGeometry(120, 48), new THREE.MeshLambertMaterial({ color: 0x8f8a6b }));
+ground.rotation.x = -Math.PI / 2; ground.position.y = -0.06; scene.add(ground);
+const grid = new THREE.GridHelper(120, 60, 0x6f6b52, 0x7f7a5e); grid.position.y = 0; scene.add(grid);
+scene.fog = new THREE.Fog(0x9fd3ea, 35, 110);
+const holder = new THREE.Group(); holder.scale.setScalar(SCALE); scene.add(holder);
+{
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d'), g = x.createRadialGradient(64, 64, 4, 64, 64, 64);
+  g.addColorStop(0, 'rgba(0,0,0,.55)'); g.addColorStop(1, 'rgba(0,0,0,0)'); x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  const blob = new THREE.Mesh(new THREE.PlaneGeometry(9, 12), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.02; blob.renderOrder = -1; holder.add(blob);
+}
+const fireLight = new THREE.PointLight(0xff7a20, 0, 30 * SCALE, 1.6);
+fireLight.position.set(0, 4, 7); holder.add(fireLight);
+
+let drone = false;
+const groundAt = () => 0;
+function headPos() { const h = new THREE.Vector3(); camera.getWorldPosition(h); return h; }
+function showAlt() {
+  const h = headPos();
+  const alt = rig.position.y;
+  status.textContent = drone ? 'Altitudine: ' + alt.toFixed(1) + ' m (A coboară, X urcă)' : 'La sol (X urcă)';
+}
+function startView() {
+  // pornesti pe sol, in fata dragonului, cu privirea spre el
+  const s = START_DIST * Math.max(SCALE, 0.15);
+  rig.position.copy(holder.position).add(new THREE.Vector3(0, 0, s).applyAxisAngle(new THREE.Vector3(0, 1, 0), holder.rotation.y));
+  rig.position.y = 0;
+  rig.rotation.set(0, holder.rotation.y, 0);
+  drone = false;
+}
+function down() {   // A
+  const h = headPos(), g = groundAt(h.x, h.z);
+  const y = rig.position.y - STEP;
+  if (y <= g + 0.01) { rig.position.y = g; drone = false; } else rig.position.y = y;
+  showAlt();
+}
+function up() {     // X
+  rig.position.y = Math.min(rig.position.y + STEP, MAX_ALT);
+  drone = true;
+  showAlt();
+}
+
+// ---- dragonii
+const loader = new GLTFLoader();
+const cache = [], sharedTex = {};
+let current = -1, wanted = -1, shown = null, clipName = null, walkAngle = 0;
+
+function prepare(g) {
+  const seen = new Set();
+  g.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.frustumCulled = false;                       // oasele misca varfurile in afara cutiei initiale
+    const m = o.material;
+    if (seen.has(m)) return; seen.add(m);
+    if (m.transparent) m.forceSinglePass = true;   // focul: o singura trecere, mai usor pentru Quest 2
+    // cele 4 fisiere au aceleasi texturi: le tin o singura data in memorie
+    for (const slot of ['map', 'normalMap']) {
+      if (!m[slot]) continue;
+      const key = m.name + slot;
+      if (sharedTex[key]) m[slot] = sharedTex[key]; else { sharedTex[key] = m[slot]; m[slot].anisotropy = 4; }
+    }
+  });
+  const d = { root: g.scene, actions: {}, mixer: null };
+  if (g.animations.length) {
+    d.mixer = new THREE.AnimationMixer(g.scene);
+    for (const a of g.animations) d.actions[a.name] = d.mixer.clipAction(a);
+  }
+  return d;
+}
+function say(t) { status.textContent = t; }
+function ready() {
+  say(DRAGONS[current].label + (clipName ? ' · ' + CLIP_LABEL[clipName] : ' · fără animație'));
+}
+async function choose(i) {
+  wanted = i; refresh();
+  try {
+    if (!cache[i]) {
+      say('Se încarcă ' + DRAGONS[i].label + '…');
+      const g = await loader.loadAsync(DRAGONS[i].file, (e) => {
+        if (wanted === i && e.total) say('Se încarcă ' + DRAGONS[i].label + '… ' + Math.round(100 * e.loaded / e.total) + '%');
+      });
+      if (!cache[i]) cache[i] = prepare(g);
+    }
+  } catch (err) {
+    console.error(err);
+    if (wanted === i) { wanted = current; say('Nu s-a putut încărca ' + DRAGONS[i].file + '.'); refresh(); }
+    return;
+  }
+  if (wanted !== i) return;                        // intre timp ai ales altul
+  if (shown) { if (shown.mixer) shown.mixer.stopAllAction(); holder.remove(shown.root); }
+  shown = cache[i]; current = i; clipName = null;
+  holder.add(shown.root);
+  play(DRAGONS[i].clip, true);
+}
+function play(name, instant) {
+  if (name && !(shown && shown.actions[name])) return;
+  if (name !== clipName) {
+    const old = clipName && shown.actions[clipName], next = name && shown.actions[name];
+    if (next) { next.reset().setEffectiveWeight(1).play(); if (old && !instant) { next.crossFadeFrom(old, 0.4, false); } }
+    clipName = name;
+  }
+  if (name !== 'Walk' && instant) { walkAngle = 0; holder.position.set(0, 0, 0); holder.rotation.y = 0; }
+  ready(); refresh();
+}
+const clipsOf = () => (shown ? Object.keys(CLIP_LABEL).filter((c) => shown.actions[c]) : []);
+const nextDragon = () => choose((Math.max(wanted, 0) + 1) % DRAGONS.length);
+const nextClip = () => { const c = clipsOf(); if (c.length) play(c[(c.indexOf(clipName) + 1) % c.length]); };
+
+// ---- butoanele de pe pagina
+const vBox = document.getElementById('versions'), cBox = document.getElementById('clips');
+const vBtns = DRAGONS.map((d, i) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = d.label; b.onclick = () => choose(i); vBox.append(b); return b; });
+const cBtns = Object.entries(CLIP_LABEL).map(([c, l]) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = l; b.onclick = () => play(c); cBox.append(b); return [c, b]; });
+
+// ---- panoul din VR (butoanele HTML nu se vad in casti)
+const PW = 1024, PH = 420;
+const pc = document.createElement('canvas'); pc.width = PW; pc.height = PH;
+const px = pc.getContext('2d'), pTex = new THREE.CanvasTexture(pc); pTex.colorSpace = THREE.SRGBColorSpace;
+const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.0, PH / PW), new THREE.MeshBasicMaterial({ map: pTex, fog: false }));
+panel.position.set(0, 0.95, -0.9); panel.rotation.x = -0.6; panel.visible = false; rig.add(panel);
+let zones = [], hover = -1;
+function drawPanel() {
+  zones = [];
+  DRAGONS.forEach((d, i) => zones.push({ x: 24 + i * 246, y: 72, w: 234, h: 120, t: d.label, on: i === wanted, go: () => choose(i) }));
+  const cl = clipsOf();
+  cl.forEach((c, i) => zones.push({ x: 24 + i * 328, y: 272, w: 316, h: 120, t: CLIP_LABEL[c], on: c === clipName, go: () => play(c) }));
+  px.fillStyle = '#13242e'; px.fillRect(0, 0, PW, PH);
+  px.textBaseline = 'middle'; px.textAlign = 'left'; px.fillStyle = '#e8f1f4'; px.font = '800 34px Overpass, sans-serif';
+  px.fillText('Dragon', 26, 40); px.fillText(cl.length ? 'Animație' : 'Fără animație', 26, 238);
+  px.textAlign = 'center'; px.font = '800 40px Overpass, sans-serif';
+  zones.forEach((z, i) => {
+    px.fillStyle = z.on ? '#d6127e' : i === hover ? '#33505f' : '#1f3743'; px.fillRect(z.x, z.y, z.w, z.h);
+    if (i === hover) { px.strokeStyle = '#fff'; px.lineWidth = 5; px.strokeRect(z.x + 3, z.y + 3, z.w - 6, z.h - 6); }
+    px.fillStyle = '#fff'; px.fillText(z.t, z.x + z.w / 2, z.y + z.h / 2 + 2);
+  });
+  pTex.needsUpdate = true;
+}
+function refresh() {
+  vBtns.forEach((b, i) => b.setAttribute('aria-pressed', i === wanted));
+  const have = clipsOf();
+  cBtns.forEach(([c, b]) => { b.hidden = !have.includes(c); b.setAttribute('aria-pressed', c === clipName); });
+  drawPanel();
+}
+const pRay = new THREE.Raycaster(), pM = new THREE.Matrix4();
+function aim(ctrl) {
+  pM.identity().extractRotation(ctrl.matrixWorld);
+  pRay.ray.origin.setFromMatrixPosition(ctrl.matrixWorld);
+  pRay.ray.direction.set(0, 0, -1).applyMatrix4(pM);
+  const hit = pRay.intersectObject(panel)[0];
+  if (!hit) return { i: -1, d: 3 };
+  const x = hit.uv.x * PW, y = (1 - hit.uv.y) * PH;
+  return { i: zones.findIndex((z) => x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h), d: hit.distance };
+}
+const ctrls = [0, 1].map((k) => {
+  const c = renderer.xr.getController(k);
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: 0xd6127e, fog: false }));
+  c.add(line); c.userData.line = line; c.visible = false;
+  c.addEventListener('select', () => { const a = aim(c); if (a.i >= 0) zones[a.i].go(); });
+  rig.add(c); return c;
+});
+function updatePanel() {
+  let h = -1;
+  for (const c of ctrls) { if (!c.visible) continue; const a = aim(c); c.userData.line.scale.z = a.d; if (a.i >= 0) h = a.i; }
+  if (h !== hover) { hover = h; drawPanel(); }
+}
+
+choose(0);
+
+renderer.xr.addEventListener('sessionstart', () => {
+  orbit.enabled = false; panel.visible = true;
+  camera.position.set(0, 0, 0); camera.rotation.set(0, 0, 0);
+  rig.rotation.set(0, 0, 0);
+  startView();
+});
+renderer.xr.addEventListener('sessionend', () => {
+  rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0);
+  orbit.enabled = true; panel.visible = false;
+  desktopView();
+});
+
+// locomotie cu stick-urile
+const clock = new THREE.Clock();
+let snapReady = true, aReady = true, xReady = true, bReady = true, yReady = true;
+const fwd = new THREE.Vector3(), right = new THREE.Vector3(), q = new THREE.Quaternion();
+function locomotion(dt) {
+  const session = renderer.xr.getSession();
+  if (!session) return;
+  let mx = 0, mz = 0, turn = 0, btnA = false, btnX = false, btnB = false, btnY = false;
+  for (const src of session.inputSources) {
+    const gp = src.gamepad;
+    if (!gp) continue;
+    const ax = gp.axes.length >= 4 ? gp.axes[2] : gp.axes[0] || 0;
+    const ay = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1] || 0;
+    const b4 = gp.buttons[4] && gp.buttons[4].pressed;   // A pe dreapta, X pe stanga
+    const b5 = gp.buttons[5] && gp.buttons[5].pressed;   // B pe dreapta, Y pe stanga
+    if (src.handedness === 'left' && b5) btnY = true;
+    if (src.handedness === 'right' && b5) btnB = true;
+    if (src.handedness === 'left') { mx = ax; mz = ay; if (b4) btnX = true; }
+    if (src.handedness === 'right') { turn = ax; if (b4) btnA = true; }
+  }
+  if (btnA && aReady) { down(); aReady = false; }
+  if (!btnA) aReady = true;
+  if (btnX && xReady) { up(); xReady = false; }
+  if (!btnX) xReady = true;
+  if (btnB && bReady) { nextDragon(); bReady = false; }
+  if (!btnB) bReady = true;
+  if (btnY && yReady) { nextClip(); yReady = false; }
+  if (!btnY) yReady = true;
+  if (Math.abs(turn) > 0.7 && snapReady) {
+    // rotire in jurul capului, nu al originii rig-ului
+    const head = new THREE.Vector3(); camera.getWorldPosition(head);
+    const a = -Math.sign(turn) * Math.PI / 6;
+    rig.position.sub(head).applyAxisAngle(new THREE.Vector3(0, 1, 0), a).add(head);
+    rig.rotation.y += a; snapReady = false;
+  }
+  if (Math.abs(turn) < 0.3) snapReady = true;
+  if (Math.hypot(mx, mz) > 0.15) {
+    camera.getWorldQuaternion(q);
+    fwd.set(0, 0, -1).applyQuaternion(q); fwd.y = 0; fwd.normalize();
+    right.set(1, 0, 0).applyQuaternion(q); right.y = 0; right.normalize();
+    const speed = (drone ? FLY_SPEED : WALK_SPEED) * dt;
+    rig.position.addScaledVector(fwd, -mz * speed).addScaledVector(right, mx * speed);
+    const h = headPos(), g = groundAt(h.x, h.z);
+    if (!drone) rig.position.y = g;                              // la sol: urmaresti terenul
+    else { rig.position.y = Math.max(rig.position.y, g); showAlt(); }   // in aer: nu intri sub teren
+  }
+}
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  locomotion(dt);
+  if (renderer.xr.isPresenting) updatePanel();
+  if (shown && shown.mixer) shown.mixer.update(dt);
+  if (clipName === 'Walk') {                       // animatia merge pe loc; aici il deplasam pe un cerc
+    walkAngle += DRAGON_SPEED / WALK_RADIUS * dt;
+    const r = WALK_RADIUS * SCALE;
+    holder.position.set(r * (Math.cos(walkAngle) - 1), 0, r * Math.sin(walkAngle));
+    holder.rotation.y = -walkAngle;
+  }
+  let glow = 0;
+  if (clipName === 'Fire') { const t = shown.actions.Fire.time; if (t > 1.9 && t < 5) glow = Math.min((t - 1.9) * 3, (5 - t) * 3, 1) * (0.85 + 0.15 * Math.sin(t * 40)); }
+  fireLight.intensity = 260 * SCALE * glow;
+  renderer.render(scene, camera);
+});
+addEventListener('resize', () => {
+  if (renderer.xr.isPresenting) return;
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+}
+</script>
+</body>
+</html>
