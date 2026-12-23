@@ -22,6 +22,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1
 #legend p{margin:6px 0;font-size:14px}
 #status{font-weight:800;color:var(--acc)}
 #legend ul{margin:10px 0 0;padding-left:18px;font-size:14px}
+#legend #ridehelp{display:none}.riding #legend #ridehelp{display:block}
 .riding #legend ul,.riding #versions,.riding #legend h1{display:none}
 .row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .row button{font:inherit;font-size:14px;font-weight:800;padding:8px 12px;min-height:40px;border:2px solid var(--acc);border-radius:8px;background:transparent;color:var(--ink);cursor:pointer}
@@ -33,6 +34,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1
 <div id="legend">
   <h1>Dragon în VR</h1>
   <p id="status" role="status">Se încarcă dragonul…</p>
+  <p id="ridehelp"><b>W/S</b> viteză · <b>A/D</b> viraj · <b>Space/C</b> sus/jos · <b>F</b> foc<br><b>Q/E</b> întorci capul 30° · <b>Esc</b> descaleci</p>
   <div class="row" id="versions" role="group" aria-label="Alege dragonul"></div>
   <div class="row"><button type="button" id="ride" aria-pressed="false">Călărește</button></div>
   <div class="row" id="clips" role="group" aria-label="Alege animația"></div>
@@ -41,7 +43,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1
     <li>Panoul te încurcă? Țintește-l, ține apăsat <b>grip</b> (degetul mijlociu) și mută-l.</li>
     <li><b>B</b> (dreapta): dragonul următor. <b>Y</b> (stânga): animația următoare.</li>
     <li><b>Călărește</b>: urci în șa. Stick stânga = viteză, stick dreapta = viraj, <b>X</b> = decolezi și urci, <b>A</b> = cobori, trăgaci = foc, <b>Y</b> = descaleci.</li>
-    <li>Pe calculator, în șa: <b>W/S</b> viteză, <b>A/D</b> viraj, <b>Space</b> urci, <b>C</b> cobori, <b>F</b> foc, <b>Esc</b> descaleci.</li>
+    <li>Pe calculator, în șa: <b>W/S</b> viteză, <b>A/D</b> viraj, <b>Space</b> urci, <b>C</b> cobori, <b>F</b> foc, <b>Q/E</b> întorci capul 30°, <b>Esc</b> descaleci.</li>
     <li>Pe jos: stick stânga: mers / zbor. Stick dreapta: rotire 30°.</li>
     <li><b>A</b> coboară 1,5 m, <b>X</b> urcă 1,5 m.</li>
     <li>Pe calculator: trage cu mouse-ul ca să rotești, rotița pentru zoom.</li>
@@ -66,7 +68,8 @@ const DRAGONS = [
 ];
 const CLIP_LABEL = { Idle: 'Stă', Walk: 'Merge', Fire: 'Suflă foc', Fly: 'Zboară' };
 const RIDE = 4;               // dragonul cu sa
-const EYE_ABOVE_SEAT = 0.75;  // ochii, in metri deasupra seii
+const RIDER = { back: 3, up: 1.8 };   // ochii calaretului, in metri fata de sa: in spate / deasupra
+const HEAD_TURN = Math.PI / 6;       // 30 de grade, cu Q / E
 const FLY = { slow: 5, cruise: 10, fast: 18, climb: 5, turn: 0.7, max: 120, limit: 380 };   // m/s, rad/s, m
 const SCALE = 1;              // 1 = marime reala (8 m inaltime); 0.2 = cat o camera
 const START_DIST = 15;        // de la ce distanta (m) il vezi cand intri in VR
@@ -204,7 +207,7 @@ function prepare(g) {
 }
 function say(t) { status.textContent = t; }
 function ready() {
-  if (ride) { say((air ? 'Zbori' : 'Ești în șa') + (renderer.xr.isPresenting ? '' : ' · W/S viteză, A/D viraj, Space sus, C jos, F foc, Esc descaleci')); return; }
+  if (ride) { say((air ? 'Zbori' : 'Ești în șa')); return; }
   say(DRAGONS[current].label + (clipName ? ' · ' + (CLIP_LABEL[clipName] || clipName) : ' · fără animație'));
 }
 async function choose(i) {
@@ -247,7 +250,7 @@ const clipsOf = () => (shown ? Object.keys(CLIP_LABEL).filter((c) => shown.actio
 // ---- calarit si zbor
 let ride = false, air = false, yawRate = 0, speed = 0, vy = 0;
 const input = { f: 0, t: 0, u: 0, fire: false };   // inainte, viraj (dreapta +), sus/jos, foc
-const cam0 = new THREE.Vector3(); let yaw0 = 0, seat = null, look = { x: -0.12, y: 0 };
+const cam0 = new THREE.Vector3(); let yaw0 = 0, seat = null, look = { x: -0.24, y: 0 }, turnHead = 0, headYaw = 0;
 const seatW = new THREE.Vector3(), seatOff = new THREE.Vector3(), tmpV = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
 async function mount() {
   if (ride) return;
@@ -258,7 +261,7 @@ async function mount() {
     cam0.copy(camera.position);
     tmpV.set(0, 0, -1).applyQuaternion(camera.quaternion); yaw0 = Math.atan2(-tmpV.x, -tmpV.z);
   } else {
-    orbit.enabled = false; cam0.set(0, 0, 0); yaw0 = 0; look = { x: -0.12, y: 0 };
+    orbit.enabled = false; cam0.set(0, 0, 0); yaw0 = 0; look = { x: -0.24, y: 0 }; turnHead = headYaw = 0;
     camera.position.set(0, 0, 0); document.activeElement?.blur();
   }
   Object.assign(input, { f: 0, t: 0, u: 0, fire: false }); yawRate = speed = vy = 0;
@@ -276,7 +279,8 @@ function seatOffset(out) { shown.root.updateWorldMatrix(true, true); seat.getWor
 function placeRider() {
   const yaw = holder.rotation.y + Math.PI - yaw0;
   rig.rotation.set(0, yaw, 0);
-  rig.position.copy(holder.position).add(seatOff); rig.position.y += EYE_ABOVE_SEAT;
+  rig.position.copy(holder.position).add(seatOff); rig.position.y += RIDER.up;
+  rig.position.x -= Math.sin(holder.rotation.y) * RIDER.back; rig.position.z -= Math.cos(holder.rotation.y) * RIDER.back;
   rig.position.sub(tmpV.copy(cam0).applyAxisAngle(UP, yaw));
 }
 const toward = (a, b, d) => a + Math.max(-d, Math.min(d, b - a));
@@ -316,16 +320,59 @@ function moveDragon(dt) {
 }
 function followSeat(dt) {
   if (!ride) return;
+  headYaw += (turnHead * HEAD_TURN - headYaw) * (1 - Math.exp(-7 * dt));   // la eliberarea tastei, privirea revine in fata
   seatOff.lerp(seatOffset(tmpV2), 1 - Math.exp(-8 * dt)); placeRider();
 }
 const tmpV2 = new THREE.Vector3();
+// hatzurile: din inelele de pe curele pana la mainile tale (controllerele, in casti)
+const RN = 16, RK = 6, REIN_R = 0.014;
+const reins = [['reinL', 1], ['reinR', -1]].map(([bone, side]) => {
+  const g = new THREE.BufferGeometry(), idx = [];
+  for (let i = 0; i < RN - 1; i++) for (let k = 0; k < RK; k++) { const a = i * RK + k, b = i * RK + (k + 1) % RK; idx.push(a, b, a + RK, b, b + RK, a + RK); }
+  const pos = new THREE.BufferAttribute(new Float32Array(RN * RK * 3), 3);
+  g.setAttribute('position', pos); g.setIndex(idx);
+  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x3a1c0e, roughness: 0.6, side: THREE.DoubleSide }));
+  mesh.frustumCulled = false; mesh.visible = false; scene.add(mesh);
+  return { bone, side, g, pos, mesh, pull: 0, a: new THREE.Vector3(), h: new THREE.Vector3() };
+});
+function handOf(side) {
+  const session = renderer.xr.isPresenting && renderer.xr.getSession();
+  if (!session) return null;
+  return ctrls.find((c) => c.visible && c.userData.hand === (side > 0 ? 'left' : 'right')) || null;
+}
+function updateReins(dt) {
+  for (const r of reins) {
+    const b = ride && shown && shown.root.getObjectByName(r.bone);
+    r.mesh.visible = !!b; if (!b) continue;
+    b.getWorldPosition(r.a);
+    const hand = handOf(r.side);
+    if (hand) hand.getWorldPosition(r.h);
+    else {                                         // maini imaginare, in fata pieptului; la viraj trag de hatzul din partea aceea
+      r.pull += (Math.max(0, -input.t * r.side) - r.pull) * Math.min(1, dt * 6);
+      const y = holder.rotation.y;                 // +z local = inainte, +x local = stanga
+      r.h.set(r.side * (0.04 + 0.10 * r.pull), -0.64, 0.5 - 0.15 * r.pull).applyAxisAngle(UP, y).add(headPos());
+    }
+    const dx = r.h.x - r.a.x, dy = r.h.y - r.a.y, dz = r.h.z - r.a.z, len = Math.hypot(dx, dy, dz) || 1, flat = Math.hypot(dx, dz) || 1;
+    const sx = dz / flat, sz = -dx / flat;         // perpendicular pe hatz, orizontal
+    const ux = dy * sz / len, uy = (dz * sx - dx * sz) / len, uz = -dy * sx / len;   // perpendicular pe amandoua
+    const sag = Math.max(0.02, 0.16 - 0.12 * r.pull);
+    for (let i = 0; i < RN; i++) {
+      const t = i / (RN - 1), x = r.a.x + dx * t, y = r.a.y + dy * t - sag * 4 * t * (1 - t), z = r.a.z + dz * t;
+      for (let k = 0; k < RK; k++) {
+        const w = k / RK * Math.PI * 2, c = Math.cos(w) * REIN_R, e = Math.sin(w) * REIN_R;
+        r.pos.setXYZ(i * RK + k, x + sx * c + ux * e, y + uy * e, z + sz * c + uz * e);
+      }
+    }
+    r.pos.needsUpdate = true; r.g.computeVertexNormals();
+  }
+}
 // tastatura si mouse, cand calaresti fara casti
 const keys = new Set();
-const KEY = { KeyW: 1, KeyS: 1, KeyA: 1, KeyD: 1, ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1, Space: 1, KeyC: 1, KeyF: 1 };
+const KEY = { KeyW: 1, KeyS: 1, KeyA: 1, KeyD: 1, ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1, Space: 1, KeyC: 1, KeyF: 1, KeyQ: 1, KeyE: 1 };
 function readKeys() {
   const k = (...n) => (n.some((x) => keys.has(x)) ? 1 : 0);
   input.f = k('KeyW', 'ArrowUp') - k('KeyS', 'ArrowDown'); input.t = k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft');
-  input.u = k('Space') - k('KeyC'); input.fire = !!k('KeyF');
+  input.u = k('Space') - k('KeyC'); input.fire = !!k('KeyF'); turnHead = k('KeyQ') - k('KeyE');
 }
 addEventListener('keydown', (e) => { if (!ride) return; if (e.code === 'Escape') return dismount(); if (KEY[e.code]) { keys.add(e.code); e.preventDefault(); readKeys(); } });
 addEventListener('keyup', (e) => { if (keys.delete(e.code)) readKeys(); });
@@ -364,8 +411,9 @@ function drawPanel() {
   cl.forEach((c, i) => zones.push({ x: 24 + i * 246, y: 272, w: 234, h: 120, t: CLIP_LABEL[c], on: c === clipName, go: () => play(c) }));
   px.fillStyle = '#13242e'; px.fillRect(0, 0, PW, PH);
   px.textBaseline = 'middle'; px.textAlign = 'left'; px.fillStyle = '#e8f1f4'; px.font = '800 34px Overpass, sans-serif';
-  px.fillText('Dragon', 26, 40); px.fillText(ride ? 'Stick stânga: viteză · Stick dreapta: viraj' : cl.length ? 'Animație' : 'Fără animație', 26, 238);
-  if (ride) { px.fillText('X: decolezi și urci · A: cobori · Trăgaci: foc', 26, 310); px.fillText('Y: cobori din șa', 26, 382); }
+  px.fillText('Dragon', 26, 40); if (ride) px.font = '800 29px Overpass, sans-serif';
+  px.fillText(ride ? 'Stick stânga: viteză · Stick dreapta: viraj' : cl.length ? 'Animație' : 'Fără animație', 26, 238);
+  if (ride) { px.fillText('X: urci · A: cobori · Trăgaci: foc', 26, 310); px.fillText('Y: cobori din șa', 26, 382); }
   px.textAlign = 'right'; px.font = '400 28px Overpass, sans-serif'; px.fillText('Ține grip ca să muți panoul', PW - 26, 40);
   px.textAlign = 'center'; px.font = '800 36px Overpass, sans-serif';
   zones.forEach((z, i) => {
@@ -396,6 +444,7 @@ function aim(ctrl) {
 const ctrls = [0, 1].map((k) => {
   const c = renderer.xr.getController(k);
   const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: 0xd6127e, fog: false }));
+  c.addEventListener('connected', (e) => { c.userData.hand = e.data && e.data.handedness; });
   c.add(line); c.userData.line = line; c.visible = false;
   // tragaciul: apasa butonul tintit; daca esti in sa si nu tintesti panoul, sufla foc
   c.addEventListener('selectstart', () => { if (ride && !aim(c).on) { input.fire = true; c.userData.fire = true; } });
@@ -451,7 +500,8 @@ function locomotion(dt) {
   }
   if (ride) {
     const dz = (v) => (Math.abs(v) > 0.15 ? v : 0);
-    input.f = -dz(mz); input.t = dz(turn); input.u = btnX ? 1 : btnA ? -1 : 0;
+    input.f = -dz(mz); input.t = dz(turn);
+    input.u = btnX ? 1 : btnA ? -1 : 0;
     if (btnY && yReady) { yReady = false; dismount(); } if (!btnY) yReady = true;
     if (btnB && bReady) { bReady = false; nextDragon(); } if (!btnB) bReady = true;
     aReady = xReady = snapReady = false;           // sa nu se declanseze altceva dupa ce cobori
@@ -491,7 +541,8 @@ renderer.setAnimationLoop(() => {
   if (renderer.xr.isPresenting) updatePanel();
   if (shown && shown.mixer) shown.mixer.update(dt);
   moveDragon(dt); followSeat(dt);
-  if (ride && !renderer.xr.isPresenting) camera.rotation.set(look.x, look.y, 0, 'YXZ');
+  if (ride && !renderer.xr.isPresenting) camera.rotation.set(look.x, look.y + headYaw, 0, 'YXZ');
+  updateReins(dt);
   let glow = 0;
   if (clipName === 'FlyFire') glow = 0.85 + 0.15 * Math.sin(performance.now() * 0.04);
   if (clipName === 'Fire') { const t = shown.actions.Fire.time; if (t > 1.9 && t < 5) glow = Math.min((t - 1.9) * 3, (5 - t) * 3, 1) * (0.85 + 0.15 * Math.sin(t * 40)); }
