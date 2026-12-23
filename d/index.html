@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Dragon în VR</title>
-<meta name="claude:search" content="Vizualizator WebXR cu un dragon 3D în patru versiuni GLB: static, idle, mers și foc. Se vede în browser și în căști VR, cu butoane de schimbat dragonul și animația.">
+<meta name="claude:search" content="Vizualizator WebXR cu un dragon 3D în cinci versiuni GLB: static, idle, mers, foc și călărit. Se vede în browser și în căști VR; la V5 stai în șa, între coarne, și pilotezi dragonul în zbor.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#bfe3ee,#0d1c24);--ink:light-dark(#13242e,#e8f1f4);--panel:light-dark(#fbfbf2,#13242e);--acc:#d6127e}
@@ -22,6 +22,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1
 #legend p{margin:6px 0;font-size:14px}
 #status{font-weight:800;color:var(--acc)}
 #legend ul{margin:10px 0 0;padding-left:18px;font-size:14px}
+.riding #legend ul,.riding #versions,.riding #legend h1{display:none}
 .row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .row button{font:inherit;font-size:14px;font-weight:800;padding:8px 12px;min-height:40px;border:2px solid var(--acc);border-radius:8px;background:transparent;color:var(--ink);cursor:pointer}
 .row button[aria-pressed=true]{background:var(--acc);color:#fff}
@@ -33,12 +34,15 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1
   <h1>Dragon în VR</h1>
   <p id="status" role="status">Se încarcă dragonul…</p>
   <div class="row" id="versions" role="group" aria-label="Alege dragonul"></div>
+  <div class="row"><button type="button" id="ride" aria-pressed="false">Călărește</button></div>
   <div class="row" id="clips" role="group" aria-label="Alege animația"></div>
   <ul>
     <li>În căști: apasă <b>ENTER VR</b> jos. Țintești panoul din fața ta și apeși <b>trăgaciul</b>.</li>
     <li>Panoul te încurcă? Țintește-l, ține apăsat <b>grip</b> (degetul mijlociu) și mută-l.</li>
     <li><b>B</b> (dreapta): dragonul următor. <b>Y</b> (stânga): animația următoare.</li>
-    <li>Stick stânga: mers / zbor. Stick dreapta: rotire 30°.</li>
+    <li><b>Călărește</b>: urci în șa. Stick stânga = viteză, stick dreapta = viraj, <b>X</b> = decolezi și urci, <b>A</b> = cobori, trăgaci = foc, <b>Y</b> = descaleci.</li>
+    <li>Pe calculator, în șa: <b>W/S</b> viteză, <b>A/D</b> viraj, <b>Space</b> urci, <b>C</b> cobori, <b>F</b> foc, <b>Esc</b> descaleci.</li>
+    <li>Pe jos: stick stânga: mers / zbor. Stick dreapta: rotire 30°.</li>
     <li><b>A</b> coboară 1,5 m, <b>X</b> urcă 1,5 m.</li>
     <li>Pe calculator: trage cu mouse-ul ca să rotești, rotița pentru zoom.</li>
   </ul>
@@ -58,8 +62,12 @@ const DRAGONS = [
   { label: 'V2 Idle',   file: 'dragon_v2_idle.glb',   clip: 'Idle' },
   { label: 'V3 Mers',   file: 'dragon_v3_walk.glb',   clip: 'Walk' },
   { label: 'V4 Foc',    file: 'dragon_v4_fire.glb',   clip: 'Fire' },
+  { label: 'V5 Șa',     file: 'dragon_v5_ride.glb',   clip: 'Idle' },
 ];
-const CLIP_LABEL = { Idle: 'Stă', Walk: 'Merge', Fire: 'Suflă foc' };
+const CLIP_LABEL = { Idle: 'Stă', Walk: 'Merge', Fire: 'Suflă foc', Fly: 'Zboară' };
+const RIDE = 4;               // dragonul cu sa
+const EYE_ABOVE_SEAT = 0.75;  // ochii, in metri deasupra seii
+const FLY = { slow: 5, cruise: 10, fast: 18, climb: 5, turn: 0.7, max: 120, limit: 380 };   // m/s, rad/s, m
 const SCALE = 1;              // 1 = marime reala (8 m inaltime); 0.2 = cat o camera
 const START_DIST = 15;        // de la ce distanta (m) il vezi cand intri in VR
 const DRAGON_SPEED = 0.77;    // m/s, potrivit cu pasii din animatia Walk
@@ -86,6 +94,7 @@ const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
 sun.position.set(-20, 30, 25);
 scene.add(sun);
 
+const holder = new THREE.Group(); holder.scale.setScalar(SCALE); scene.add(holder);
 // rig = "corpul" care se misca; camera = capul
 const rig = new THREE.Group();
 scene.add(rig);
@@ -96,8 +105,9 @@ const orbit = new OrbitControls(camera, renderer.domElement);
 const center = new THREE.Vector3(0, 3.8 * SCALE, 0);
 function desktopView() {
   const k = SCALE * Math.max(1, 1.25 / camera.aspect);
-  orbit.target.copy(center);
-  camera.position.set(9 * k, 3.8 * SCALE + 2.5 * k, 15 * k);
+  const c = holder.position.clone().add(center);
+  orbit.target.copy(c);
+  camera.position.set(9 * k, 2.5 * k, 15 * k).add(c);
   orbit.update();
 }
 desktopView();
@@ -106,16 +116,32 @@ document.body.appendChild(VRButton.createButton(renderer));
 if (!navigator.xr) status.textContent = 'Browserul nu are WebXR: merge doar previzualizarea 3D.';
 
 // sol plat, cu o umbra simpla sub dragon
-const ground = new THREE.Mesh(new THREE.CircleGeometry(120, 48), new THREE.MeshLambertMaterial({ color: 0x8f8a6b }));
+const ground = new THREE.Mesh(new THREE.CircleGeometry(500, 48), new THREE.MeshLambertMaterial({ color: 0x8f8a6b }));
 ground.rotation.x = -Math.PI / 2; ground.position.y = -0.06; scene.add(ground);
-const grid = new THREE.GridHelper(120, 60, 0x6f6b52, 0x7f7a5e); grid.position.y = 0; scene.add(grid);
-scene.fog = new THREE.Fog(0x9fd3ea, 35, 110);
-const holder = new THREE.Group(); holder.scale.setScalar(SCALE); scene.add(holder);
+const grid = new THREE.GridHelper(400, 80, 0x7f7a5e, 0x7f7a5e); grid.position.y = 0; scene.add(grid);
+scene.fog = new THREE.Fog(0x9fd3ea, 60, 330);
+{ // repere in peisaj, ca sa simti viteza: copaci si dealuri (cate un singur draw call)
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const m4 = new THREE.Matrix4(), rot = new THREE.Quaternion();
+  const scatter = (geo, color, count, rMin, size) => {
+    const im = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ color, flatShading: true }), count);
+    for (let i = 0; i < count; i++) {
+      const r = rMin + (440 - rMin) * Math.sqrt(rnd()), a = rnd() * Math.PI * 2, [sx, sy] = size(rnd());
+      rot.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * 6);
+      im.setMatrixAt(i, m4.compose(new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r), rot, new THREE.Vector3(sx, sy, sx)));
+    }
+    im.frustumCulled = false; scene.add(im);
+  };
+  const cone = new THREE.ConeGeometry(1, 1, 6); cone.translate(0, 0.5, 0);
+  scatter(cone, 0x4d6b3c, 420, 50, (t) => [2 + 2 * t, 7 + 9 * t]);
+  scatter(new THREE.IcosahedronGeometry(1, 1), 0x7b7558, 34, 150, (t) => [22 + 30 * t, 9 + 22 * t]);
+}
+let blob;
 {
   const c = document.createElement('canvas'); c.width = c.height = 128;
   const x = c.getContext('2d'), g = x.createRadialGradient(64, 64, 4, 64, 64, 64);
   g.addColorStop(0, 'rgba(0,0,0,.55)'); g.addColorStop(1, 'rgba(0,0,0,0)'); x.fillStyle = g; x.fillRect(0, 0, 128, 128);
-  const blob = new THREE.Mesh(new THREE.PlaneGeometry(9, 12), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+  blob = new THREE.Mesh(new THREE.PlaneGeometry(9, 12), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
   blob.rotation.x = -Math.PI / 2; blob.position.y = 0.02; blob.renderOrder = -1; holder.add(blob);
 }
 const fireLight = new THREE.PointLight(0xff7a20, 0, 30 * SCALE, 1.6);
@@ -152,7 +178,7 @@ function up() {     // X
 // ---- dragonii
 const loader = new GLTFLoader();
 const cache = [], sharedTex = {};
-let current = -1, wanted = -1, shown = null, clipName = null, walkAngle = 0;
+let current = -1, wanted = -1, shown = null, clipName = null;
 
 function prepare(g) {
   const seen = new Set();
@@ -178,7 +204,8 @@ function prepare(g) {
 }
 function say(t) { status.textContent = t; }
 function ready() {
-  say(DRAGONS[current].label + (clipName ? ' · ' + CLIP_LABEL[clipName] : ' · fără animație'));
+  if (ride) { say((air ? 'Zbori' : 'Ești în șa') + (renderer.xr.isPresenting ? '' : ' · W/S viteză, A/D viraj, Space sus, C jos, F foc, Esc descaleci')); return; }
+  say(DRAGONS[current].label + (clipName ? ' · ' + (CLIP_LABEL[clipName] || clipName) : ' · fără animație'));
 }
 async function choose(i) {
   wanted = i; refresh();
@@ -196,6 +223,7 @@ async function choose(i) {
     return;
   }
   if (wanted !== i) return;                        // intre timp ai ales altul
+  if (ride) dismount(true);
   if (shown) { if (shown.mixer) shown.mixer.stopAllAction(); holder.remove(shown.root); }
   shown = cache[i]; current = i; clipName = null;
   holder.add(shown.root);
@@ -205,13 +233,111 @@ function play(name, instant) {
   if (name && !(shown && shown.actions[name])) return;
   if (name !== clipName) {
     const old = clipName && shown.actions[clipName], next = name && shown.actions[name];
-    if (next) { next.reset().setEffectiveWeight(1).play(); if (old && !instant) { next.crossFadeFrom(old, 0.4, false); } }
+    if (next) { next.reset().setEffectiveWeight(1).play(); if (old && !instant) { next.crossFadeFrom(old, ride ? 0.6 : 0.4, false); } }
     clipName = name;
   }
-  if (name !== 'Walk' && instant) { walkAngle = 0; holder.position.set(0, 0, 0); holder.rotation.y = 0; }
+  if (instant) {
+    if (!renderer.xr.isPresenting && !ride) { camera.position.sub(holder.position); orbit.target.sub(holder.position); orbit.update(); }
+    holder.position.set(0, 0, 0); holder.rotation.y = 0; yawRate = speed = 0;
+  }
   ready(); refresh();
 }
 const clipsOf = () => (shown ? Object.keys(CLIP_LABEL).filter((c) => shown.actions[c]) : []);
+
+// ---- calarit si zbor
+let ride = false, air = false, yawRate = 0, speed = 0, vy = 0;
+const input = { f: 0, t: 0, u: 0, fire: false };   // inainte, viraj (dreapta +), sus/jos, foc
+const cam0 = new THREE.Vector3(); let yaw0 = 0, seat = null, look = { x: -0.12, y: 0 };
+const seatW = new THREE.Vector3(), seatOff = new THREE.Vector3(), tmpV = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+async function mount() {
+  if (ride) return;
+  if (current !== RIDE) { await choose(RIDE); if (current !== RIDE) return; }
+  seat = shown.root.getObjectByName('seat');
+  if (!seat) { say('Dragonul acesta nu are șa.'); return; }
+  if (renderer.xr.isPresenting) {                  // capul tau, oriunde ar fi in camera, ajunge deasupra seii
+    cam0.copy(camera.position);
+    tmpV.set(0, 0, -1).applyQuaternion(camera.quaternion); yaw0 = Math.atan2(-tmpV.x, -tmpV.z);
+  } else {
+    orbit.enabled = false; cam0.set(0, 0, 0); yaw0 = 0; look = { x: -0.12, y: 0 };
+    camera.position.set(0, 0, 0); document.activeElement?.blur();
+  }
+  Object.assign(input, { f: 0, t: 0, u: 0, fire: false }); yawRate = speed = vy = 0;
+  ride = true; air = holder.position.y > 0.5;
+  seatOffset(seatOff); play(air ? 'Fly' : 'Idle'); placeRider(); ready(); refresh();
+}
+function dismount(silent) {
+  if (!ride) return;
+  ride = false; air = false; holder.position.y = 0; shown.root.rotation.z = 0;
+  if (renderer.xr.isPresenting) { startView(); }
+  else { rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); camera.rotation.set(0, 0, 0); orbit.enabled = true; desktopView(); }
+  if (!silent) { play('Idle'); ready(); refresh(); }
+}
+function seatOffset(out) { shown.root.updateWorldMatrix(true, true); seat.getWorldPosition(seatW); return out.copy(seatW).sub(holder.position); }
+function placeRider() {
+  const yaw = holder.rotation.y + Math.PI - yaw0;
+  rig.rotation.set(0, yaw, 0);
+  rig.position.copy(holder.position).add(seatOff); rig.position.y += EYE_ABOVE_SEAT;
+  rig.position.sub(tmpV.copy(cam0).applyAxisAngle(UP, yaw));
+}
+const toward = (a, b, d) => a + Math.max(-d, Math.min(d, b - a));
+function moveDragon(dt) {
+  if (!shown) return;
+  const p = holder.position, bx = p.x, by = p.y, bz = p.z;
+  if (ride) {
+    const turnMax = air ? FLY.turn : 0.5;
+    yawRate += (-input.t * turnMax - yawRate) * Math.min(1, dt * 3);
+    if (!air && input.u > 0.3) { air = true; speed = Math.max(speed, FLY.slow); ready(); }
+    if (air) {
+      const want = input.f >= 0 ? FLY.cruise + (FLY.fast - FLY.cruise) * input.f : FLY.cruise + (FLY.cruise - FLY.slow) * input.f;
+      speed = toward(speed, want, 6 * dt); vy = toward(vy, input.u * FLY.climb, 7 * dt);
+      p.y = Math.min(FLY.max, p.y + vy * dt);
+      if (p.y <= 0 && vy <= 0) { p.y = 0; vy = 0; air = false; ready(); }
+    } else speed = toward(speed, input.f > 0.15 ? DRAGON_SPEED * 2.2 * input.f : 0, (speed > 3 ? 14 : 4) * dt);
+    const c = air ? (input.fire ? 'FlyFire' : vy < -1 ? 'Glide' : 'Fly') : input.fire ? 'Fire' : speed > 0.15 ? 'Walk' : 'Idle';
+    if (c !== clipName) { play(c); if (c === 'Fire') shown.actions.Fire.time = 1.2; }
+    if (c === 'Walk') shown.actions.Walk.timeScale = Math.min(2.5, Math.max(0.5, speed / DRAGON_SPEED));
+  } else if (clipName === 'Fly') {                 // fara calaret: se roteste in cerc, sus
+    speed = toward(speed, FLY.cruise, 6 * dt); yawRate = toward(yawRate, -0.4, 0.5 * dt); p.y = toward(p.y, 12 * SCALE, 3 * dt);
+  } else {
+    speed = clipName === 'Walk' ? DRAGON_SPEED : 0; yawRate = clipName === 'Walk' ? -DRAGON_SPEED / WALK_RADIUS : 0;
+    if (clipName === 'Walk') shown.actions.Walk.timeScale = 1;
+    p.y = toward(p.y, 0, 8 * dt);
+  }
+  holder.rotation.y += yawRate * dt;
+  p.x += Math.sin(holder.rotation.y) * speed * SCALE * dt; p.z += Math.cos(holder.rotation.y) * speed * SCALE * dt;
+  const r = Math.hypot(p.x, p.z);
+  if (r > FLY.limit) { p.x *= FLY.limit / r; p.z *= FLY.limit / r; }
+  shown.root.rotation.z += ((p.y > 0 ? -yawRate * 0.35 : 0) - shown.root.rotation.z) * Math.min(1, dt * 3);
+  blob.position.y = 0.02 - p.y / SCALE;
+  ground.position.x = p.x; ground.position.z = p.z; grid.position.x = Math.round(p.x / 5) * 5; grid.position.z = Math.round(p.z / 5) * 5;
+  if (!ride && !renderer.xr.isPresenting) {        // pe calculator, camera il urmareste
+    tmpV.set(p.x - bx, p.y - by, p.z - bz); camera.position.add(tmpV); orbit.target.add(tmpV); orbit.update();
+  }
+}
+function followSeat(dt) {
+  if (!ride) return;
+  seatOff.lerp(seatOffset(tmpV2), 1 - Math.exp(-8 * dt)); placeRider();
+}
+const tmpV2 = new THREE.Vector3();
+// tastatura si mouse, cand calaresti fara casti
+const keys = new Set();
+const KEY = { KeyW: 1, KeyS: 1, KeyA: 1, KeyD: 1, ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1, Space: 1, KeyC: 1, KeyF: 1 };
+function readKeys() {
+  const k = (...n) => (n.some((x) => keys.has(x)) ? 1 : 0);
+  input.f = k('KeyW', 'ArrowUp') - k('KeyS', 'ArrowDown'); input.t = k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft');
+  input.u = k('Space') - k('KeyC'); input.fire = !!k('KeyF');
+}
+addEventListener('keydown', (e) => { if (!ride) return; if (e.code === 'Escape') return dismount(); if (KEY[e.code]) { keys.add(e.code); e.preventDefault(); readKeys(); } });
+addEventListener('keyup', (e) => { if (keys.delete(e.code)) readKeys(); });
+addEventListener('blur', () => { keys.clear(); if (!renderer.xr.isPresenting) readKeys(); });
+let drag = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { drag = [e.clientX, e.clientY]; });
+addEventListener('pointerup', () => { drag = null; });
+addEventListener('pointermove', (e) => {
+  if (!drag || !ride || renderer.xr.isPresenting) return;
+  look.y += (e.clientX - drag[0]) * 0.004; look.x = Math.max(-1.4, Math.min(1.4, look.x + (e.clientY - drag[1]) * 0.004)); drag = [e.clientX, e.clientY];
+});
+
 const nextDragon = () => choose((Math.max(wanted, 0) + 1) % DRAGONS.length);
 const nextClip = () => { const c = clipsOf(); if (c.length) play(c[(c.indexOf(clipName) + 1) % c.length]); };
 
@@ -220,8 +346,11 @@ const vBox = document.getElementById('versions'), cBox = document.getElementById
 const vBtns = DRAGONS.map((d, i) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = d.label; b.onclick = () => choose(i); vBox.append(b); return b; });
 const cBtns = Object.entries(CLIP_LABEL).map(([c, l]) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = l; b.onclick = () => play(c); cBox.append(b); return [c, b]; });
 
+const rideBtn = document.getElementById('ride');
+rideBtn.onclick = () => (ride ? dismount() : mount());
+
 // ---- panoul din VR (butoanele HTML nu se vad in casti)
-const PW = 1024, PH = 420;
+const PW = 1024, PH = 600;
 const pc = document.createElement('canvas'); pc.width = PW; pc.height = PH;
 const px = pc.getContext('2d'), pTex = new THREE.CanvasTexture(pc); pTex.colorSpace = THREE.SRGBColorSpace;
 const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.0, PH / PW), new THREE.MeshBasicMaterial({ map: pTex, fog: false }));
@@ -229,14 +358,16 @@ panel.position.set(-0.75, 0.95, -0.75); panel.rotation.set(-0.5, 0.75, 0, 'YXZ')
 let zones = [], hover = -1;
 function drawPanel() {
   zones = [];
-  DRAGONS.forEach((d, i) => zones.push({ x: 24 + i * 246, y: 72, w: 234, h: 120, t: d.label, on: i === wanted, go: () => choose(i) }));
-  const cl = clipsOf();
-  cl.forEach((c, i) => zones.push({ x: 24 + i * 328, y: 272, w: 316, h: 120, t: CLIP_LABEL[c], on: c === clipName, go: () => play(c) }));
+  DRAGONS.forEach((d, i) => zones.push({ x: 24 + i * 197, y: 72, w: 188, h: 120, t: d.label, on: i === wanted, go: () => choose(i) }));
+  const cl = ride ? [] : clipsOf();
+  zones.push({ x: 24, y: 452, w: PW - 48, h: 120, t: ride ? 'Coboară din șa' : 'Călărește', on: ride, go: () => (ride ? dismount() : mount()) });
+  cl.forEach((c, i) => zones.push({ x: 24 + i * 246, y: 272, w: 234, h: 120, t: CLIP_LABEL[c], on: c === clipName, go: () => play(c) }));
   px.fillStyle = '#13242e'; px.fillRect(0, 0, PW, PH);
   px.textBaseline = 'middle'; px.textAlign = 'left'; px.fillStyle = '#e8f1f4'; px.font = '800 34px Overpass, sans-serif';
-  px.fillText('Dragon', 26, 40); px.fillText(cl.length ? 'Animație' : 'Fără animație', 26, 238);
+  px.fillText('Dragon', 26, 40); px.fillText(ride ? 'Stick stânga: viteză · Stick dreapta: viraj' : cl.length ? 'Animație' : 'Fără animație', 26, 238);
+  if (ride) { px.fillText('X: decolezi și urci · A: cobori · Trăgaci: foc', 26, 310); px.fillText('Y: cobori din șa', 26, 382); }
   px.textAlign = 'right'; px.font = '400 28px Overpass, sans-serif'; px.fillText('Ține grip ca să muți panoul', PW - 26, 40);
-  px.textAlign = 'center'; px.font = '800 40px Overpass, sans-serif';
+  px.textAlign = 'center'; px.font = '800 36px Overpass, sans-serif';
   zones.forEach((z, i) => {
     px.fillStyle = z.on ? '#d6127e' : i === hover ? '#33505f' : '#1f3743'; px.fillRect(z.x, z.y, z.w, z.h);
     if (i === hover) { px.strokeStyle = '#fff'; px.lineWidth = 5; px.strokeRect(z.x + 3, z.y + 3, z.w - 6, z.h - 6); }
@@ -245,8 +376,10 @@ function drawPanel() {
   pTex.needsUpdate = true;
 }
 function refresh() {
+  document.body.classList.toggle('riding', ride);
   vBtns.forEach((b, i) => b.setAttribute('aria-pressed', i === wanted));
-  const have = clipsOf();
+  const have = ride ? [] : clipsOf();
+  rideBtn.textContent = ride ? 'Coboară din șa' : 'Călărește'; rideBtn.setAttribute('aria-pressed', ride);
   cBtns.forEach(([c, b]) => { b.hidden = !have.includes(c); b.setAttribute('aria-pressed', c === clipName); });
   drawPanel();
 }
@@ -264,7 +397,10 @@ const ctrls = [0, 1].map((k) => {
   const c = renderer.xr.getController(k);
   const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: 0xd6127e, fog: false }));
   c.add(line); c.userData.line = line; c.visible = false;
-  c.addEventListener('select', () => { const a = aim(c); if (a.i >= 0) zones[a.i].go(); });
+  // tragaciul: apasa butonul tintit; daca esti in sa si nu tintesti panoul, sufla foc
+  c.addEventListener('selectstart', () => { if (ride && !aim(c).on) { input.fire = true; c.userData.fire = true; } });
+  c.addEventListener('selectend', () => { if (c.userData.fire) input.fire = false; });
+  c.addEventListener('select', () => { if (c.userData.fire) { c.userData.fire = false; return; } const a = aim(c); if (a.i >= 0) zones[a.i].go(); });
   // grip: prinzi panoul cat tii apasat, il lasi unde vrei
   const drop = () => { if (panel.parent === c) rig.attach(panel); };
   c.addEventListener('squeezestart', () => { if (aim(c).on) c.attach(panel); });
@@ -281,12 +417,13 @@ function updatePanel() {
 choose(0);
 
 renderer.xr.addEventListener('sessionstart', () => {
-  orbit.enabled = false; panel.visible = true;
+  dismount(); orbit.enabled = false; panel.visible = true;
   camera.position.set(0, 0, 0); camera.rotation.set(0, 0, 0);
   rig.rotation.set(0, 0, 0);
   startView();
 });
 renderer.xr.addEventListener('sessionend', () => {
+  if (ride) { ride = false; air = false; holder.position.y = 0; shown.root.rotation.z = 0; play('Idle'); refresh(); }
   rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0);
   orbit.enabled = true; panel.visible = false;
   desktopView();
@@ -311,6 +448,14 @@ function locomotion(dt) {
     if (src.handedness === 'right' && b5) btnB = true;
     if (src.handedness === 'left') { mx = ax; mz = ay; if (b4) btnX = true; }
     if (src.handedness === 'right') { turn = ax; if (b4) btnA = true; }
+  }
+  if (ride) {
+    const dz = (v) => (Math.abs(v) > 0.15 ? v : 0);
+    input.f = -dz(mz); input.t = dz(turn); input.u = btnX ? 1 : btnA ? -1 : 0;
+    if (btnY && yReady) { yReady = false; dismount(); } if (!btnY) yReady = true;
+    if (btnB && bReady) { bReady = false; nextDragon(); } if (!btnB) bReady = true;
+    aReady = xReady = snapReady = false;           // sa nu se declanseze altceva dupa ce cobori
+    return;
   }
   if (btnA && aReady) { down(); aReady = false; }
   if (!btnA) aReady = true;
@@ -345,13 +490,10 @@ renderer.setAnimationLoop(() => {
   locomotion(dt);
   if (renderer.xr.isPresenting) updatePanel();
   if (shown && shown.mixer) shown.mixer.update(dt);
-  if (clipName === 'Walk') {                       // animatia merge pe loc; aici il deplasam pe un cerc
-    walkAngle += DRAGON_SPEED / WALK_RADIUS * dt;
-    const r = WALK_RADIUS * SCALE;
-    holder.position.set(r * (Math.cos(walkAngle) - 1), 0, r * Math.sin(walkAngle));
-    holder.rotation.y = -walkAngle;
-  }
+  moveDragon(dt); followSeat(dt);
+  if (ride && !renderer.xr.isPresenting) camera.rotation.set(look.x, look.y, 0, 'YXZ');
   let glow = 0;
+  if (clipName === 'FlyFire') glow = 0.85 + 0.15 * Math.sin(performance.now() * 0.04);
   if (clipName === 'Fire') { const t = shown.actions.Fire.time; if (t > 1.9 && t < 5) glow = Math.min((t - 1.9) * 3, (5 - t) * 3, 1) * (0.85 + 0.15 * Math.sin(t * 40)); }
   fireLight.intensity = 260 * SCALE * glow;
   renderer.render(scene, camera);
